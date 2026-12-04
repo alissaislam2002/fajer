@@ -106,43 +106,28 @@ class _Home extends State<Home> {
   }
 
   Future<void> add() async {
-    final name = await input('تسجيل طالب', 'الاسم الثلاثي');
+    final name = await input('تسجيل طالب', 'الاسم الكامل');
     if (name == null || !mounted) return;
     try {
-      final existing = people.where(
-        (s) => s['name'] == name.trim().replaceAll(RegExp(r'\s+'), ' '),
-      );
-      if (existing.isNotEmpty) {
-        final create = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('يوجد طالب بهذا الاسم'),
-            content: const Text(
-              'هل تريد إصدار بطاقة مستقلة لطالب آخر بالاسم نفسه؟',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('عرض البطاقة الحالية'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('طالب آخر'),
-              ),
-            ],
-          ),
-        );
-        if (create == null) return;
-        if (!create) {
-          await card(existing.first);
-          return;
-        }
-      }
       final row = await reg!.register(name);
       await refresh();
       await card(row);
     } catch (e) {
       say(e is FormatException ? e.message : 'تعذّر حفظ الطالب على الجهاز.');
+    }
+  }
+
+  Future<void> manualAttendance() async {
+    final student = await Navigator.push<DbRow>(
+      context,
+      MaterialPageRoute(builder: (_) => StudentLookup(people)),
+    );
+    if (student == null) return;
+    try {
+      say(await reg!.record(student['id'] as String));
+      await refresh();
+    } catch (_) {
+      say('تعذّر حفظ الحضور على الجهاز.');
     }
   }
 
@@ -201,11 +186,15 @@ class _Home extends State<Home> {
 
   @override
   Widget build(BuildContext context) {
-    final filtered = people
-        .where((s) => s['name'].toString().contains(search))
-        .toList();
+    final filtered = people.where((s) => matchesStudent(s, search)).toList();
     return Scaffold(
-      appBar: AppBar(title: const Text('مسجد البديوي · رجال الفجر')),
+      appBar: AppBar(
+        leading: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Image.asset('assets/mosque.png'),
+        ),
+        title: const Text('مسجد البديوي · رجال الفجر'),
+      ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: page,
         onDestinationSelected: (i) => setState(() => page = i),
@@ -237,12 +226,17 @@ class _Home extends State<Home> {
                       'حضور اليوم',
                       style: Theme.of(context).textTheme.headlineMedium,
                     ),
-                    Text('عدد البطاقات المسجّلة: ${checks.length}'),
+                    Text('عدد الحضور المسجّل: ${checks.length}'),
                     const SizedBox(height: 16),
                     FilledButton.icon(
                       onPressed: scan,
                       icon: const Icon(Icons.qr_code_scanner),
                       label: const Text('مسح بطاقة طالب'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: manualAttendance,
+                      icon: const Icon(Icons.person_search),
+                      label: const Text('تسجيل بالاسم أو المعرّف'),
                     ),
                     if (checks.isEmpty)
                       const Padding(
@@ -276,7 +270,7 @@ class _Home extends State<Home> {
                     const SizedBox(height: 12),
                     TextField(
                       decoration: const InputDecoration(
-                        labelText: 'بحث عن طالب',
+                        labelText: 'بحث بالاسم أو المعرّف',
                         prefixIcon: Icon(Icons.search),
                       ),
                       onChanged: (s) => setState(() => search = s),
@@ -286,7 +280,7 @@ class _Home extends State<Home> {
                         onTap: () => card(s),
                         leading: const Icon(Icons.qr_code),
                         title: Text(s['name'] as String),
-                        subtitle: Text((s['id'] as String).substring(0, 8)),
+                        subtitle: Text(studentCode(s['id'] as String)),
                       ),
                   ],
                   if (page == 2) ...[
@@ -311,6 +305,58 @@ class _Home extends State<Home> {
                   ],
                 ],
               ),
+      ),
+    );
+  }
+}
+
+class StudentLookup extends StatefulWidget {
+  final List<DbRow> students;
+  const StudentLookup(this.students, {super.key});
+
+  @override
+  State<StudentLookup> createState() => _StudentLookupState();
+}
+
+class _StudentLookupState extends State<StudentLookup> {
+  String query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final results = widget.students
+        .where((row) => matchesStudent(row, query))
+        .toList();
+    return Scaffold(
+      appBar: AppBar(title: const Text('تسجيل الحضور يدوياً')),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: TextField(
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'اسم الطالب أو معرّفه',
+              ),
+              onChanged: (value) => setState(() => query = value),
+            ),
+          ),
+          Expanded(
+            child: results.isEmpty
+                ? const Center(child: Text('لا توجد أسماء مطابقة على الجهاز.'))
+                : ListView.builder(
+                    itemCount: results.length,
+                    itemBuilder: (context, index) {
+                      final student = results[index];
+                      return ListTile(
+                        title: Text(student['name'] as String),
+                        subtitle: Text(studentCode(student['id'] as String)),
+                        trailing: const Icon(Icons.how_to_reg),
+                        onTap: () => Navigator.pop(context, student),
+                      );
+                    },
+                  ),
+          ),
+        ],
       ),
     );
   }
@@ -364,7 +410,7 @@ class _CardState extends State<StudentCard> {
             padding: const EdgeInsets.all(20),
             child: Column(
               children: [
-                const Icon(Icons.mosque, color: Color(0xff195541), size: 42),
+                Image.asset('assets/mosque.png', height: 94),
                 const Text('مسجد البديوي · تحدي رجال الفجر'),
                 const SizedBox(height: 8),
                 Text(
@@ -378,7 +424,9 @@ class _CardState extends State<StudentCard> {
                   backgroundColor: Colors.white,
                   padding: const EdgeInsets.all(16),
                 ),
-                Text((widget.student['id'] as String).substring(0, 8)),
+                Text(
+                  'معرّف الطالب ${studentCode(widget.student['id'] as String)}',
+                ),
               ],
             ),
           ),
@@ -427,4 +475,3 @@ class _ScannerState extends State<Scanner> {
     ),
   );
 }
-

@@ -4,6 +4,35 @@ import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
 typedef DbRow = Map<String, Object?>;
+String nameKey(String name) => name
+    .trim()
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .replaceAll(RegExp(r'[\u0640\u064b-\u065f\u0670]'), '')
+    .replaceAll(RegExp('[أإآٱ]'), 'ا')
+    .replaceAll('ى', 'ي');
+String studentCode(String id) {
+  final prefix = id.substring(0, 8);
+  if (id.substring(8, 14) == '-fa17-' &&
+      RegExp(r'^00000[0-9]{3}$').hasMatch(prefix)) {
+    return int.parse(prefix).toString();
+  }
+  return (1000 + int.parse(prefix, radix: 16) % 9000).toString();
+}
+
+bool matchesStudent(DbRow row, String query) {
+  final id = row['id'] as String;
+  final search = nameKey(query).toLowerCase().replaceAllMapped(
+    RegExp('[٠-٩۰-۹]'),
+    (match) {
+      final digit = match[0]!.codeUnitAt(0);
+      return (digit - (digit >= 0x6f0 ? 0x6f0 : 0x660)).toString();
+    },
+  );
+  return nameKey(row['name'] as String).toLowerCase().contains(search) ||
+      studentCode(id).contains(search) ||
+      id.startsWith(search);
+}
+
 const qrPrefix = 'badawi:fajr:student:1:';
 final idPattern = RegExp(
   r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
@@ -48,18 +77,31 @@ class Register {
   )!;
   Future<DbRow> register(String input) async {
     final name = input.trim().replaceAll(RegExp(r'\s+'), ' ');
-    if (name.split(' ').length < 3 ||
+    if (name.split(' ').length < 2 ||
         name.length > 100 ||
         RegExp(r'[=+@<>\x00-\x1f]').hasMatch(name) ||
         name.startsWith('-'))
-      throw const FormatException('اكتب الاسم الثلاثي كاملاً.');
-    final row = {
-      'id': const Uuid().v4(),
-      'name': name,
-      'created': DateTime.now().toUtc().toIso8601String(),
-    };
-    await db.insert('students', row);
-    return row;
+      throw const FormatException('اكتب الاسم الكامل للطالب.');
+    return db.transaction((tx) async {
+      final existing = await tx.query('students');
+      for (final student in existing) {
+        if (nameKey(student['name'] as String) == nameKey(name)) return student;
+      }
+      final usedCodes = existing
+          .map((row) => studentCode(row['id'] as String))
+          .toSet();
+      var id = const Uuid().v4();
+      while (usedCodes.contains(studentCode(id))) {
+        id = const Uuid().v4();
+      }
+      final row = {
+        'id': id,
+        'name': name,
+        'created': DateTime.now().toUtc().toIso8601String(),
+      };
+      await tx.insert('students', row);
+      return row;
+    });
   }
 
   Future<String> scan(String raw) async {
@@ -68,6 +110,10 @@ class Register {
     final id = raw.substring(qrPrefix.length);
     if (!idPattern.hasMatch(id))
       throw const FormatException('رمز البطاقة غير صالح.');
+    return record(id);
+  }
+
+  Future<String> record(String id) async {
     final now = DateTime.now().toUtc();
     final day = attendanceDay(now);
     return db.transaction((tx) async {
@@ -158,15 +204,38 @@ class Register {
     final key = await token();
     if (key.isEmpty)
       throw const FormatException('أدخل رمز الجهاز من لوحة المشرف أولاً.');
-    // Send the directory before events, including when a batch is retried.
-    final allStudents = await db.query('students', where: 'sent=0');
-    final events = await db.query('checks', where: 'sent=0', orderBy: 'at');
+    final initial = await send(key, [], []);
+    final roster = initial['roster'] as List;
+    await db.transaction((tx) => saveRoster(tx, roster));
+    final byName = <String, Set<String>>{};
+    for (final entry in roster) {
+      byName
+          .putIfAbsent(nameKey(entry[1] as String), () => {})
+          .add(entry[0] as String);
+    }
+    final queued = await db.query('students', where: 'sent=0');
+    final conflicts = queued
+        .where((row) {
+          final ids = byName[nameKey(row['name'] as String)];
+          return ids != null && !ids.contains(row['id']);
+        })
+        .map((row) => row['id'])
+        .toSet();
+    final allStudents = queued
+        .where((row) => !conflicts.contains(row['id']))
+        .toList();
+    final events = (await db.query(
+      'checks',
+      where: 'sent=0',
+      orderBy: 'at',
+    )).where((row) => !conflicts.contains(row['student'])).toList();
     int confirmed = 0;
     for (int i = 0, j = 0; ;) {
       final batchS = allStudents.skip(i).take(30).toList();
       final batchE = i + batchS.length == allStudents.length
           ? events.skip(j).take(30).toList()
           : <DbRow>[];
+      if (batchS.isEmpty && batchE.isEmpty) break;
       final reply = await send(key, batchS, batchE);
       final studentIds = (reply['students'] as List).cast<String>().toSet();
       final checkIds = (reply['checks'] as List).cast<String>().toSet();
@@ -189,23 +258,29 @@ class Register {
           );
           confirmed++;
         }
-        for (final entry in reply['roster'] as List) {
-          await tx.insert('students', {
-            'id': entry[0],
-            'name': entry[1],
-            'created': entry[2],
-            'sent': 1,
-          }, conflictAlgorithm: ConflictAlgorithm.ignore);
-        }
+        await saveRoster(tx, reply['roster'] as List);
       });
       i += batchS.length;
       j += batchE.length;
       if (i >= allStudents.length && j >= events.length) break;
     }
     final left = await pending();
+    if (conflicts.isNotEmpty) {
+      return 'تم تأكيد $confirmed. يوجد ${conflicts.length} طالب بمعرّف مختلف في السجل المركزي. احتُفظ بسجلاتهم على الجهاز للمراجعة.';
+    }
     return left == 0
         ? 'تمت المزامنة. السجلات المؤكدة: $confirmed.'
         : 'تم تأكيد $confirmed. المتبقي: $left. زامن جهاز تسجيل الطالب أولاً ثم حاول مجدداً.';
   }
-}
 
+  Future<void> saveRoster(Transaction tx, List roster) async {
+    for (final entry in roster) {
+      await tx.insert('students', {
+        'id': entry[0],
+        'name': entry[1],
+        'created': entry[2],
+        'sent': 1,
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    }
+  }
+}
