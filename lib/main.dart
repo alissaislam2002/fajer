@@ -5,6 +5,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:share_plus/share_plus.dart';
+import 'design.dart';
 import 'store.dart';
 
 void main() {
@@ -17,15 +18,11 @@ class Fajr extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
     debugShowCheckedModeBanner: false,
-    title: 'مشرف رجال الفجر',
+    title: 'مشرف فرسان الفجر',
     locale: const Locale('ar'),
     supportedLocales: const [Locale('ar')],
     localizationsDelegates: GlobalMaterialLocalizations.delegates,
-    theme: ThemeData(
-      colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff175645)),
-      useMaterial3: true,
-      scaffoldBackgroundColor: const Color(0xfff3f6f2),
-    ),
+    theme: fajrTheme(),
     home: const Home(),
   );
 }
@@ -185,129 +182,306 @@ class _Home extends State<Home> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final filtered = people.where((s) => matchesStudent(s, search)).toList();
-    return Scaffold(
-      appBar: AppBar(
-        leading: Padding(
-          padding: const EdgeInsets.all(8),
-          child: Image.asset('assets/mosque.png'),
-        ),
-        title: const Text('مسجد البديوي · رجال الفجر'),
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: page,
-        onDestinationSelected: (i) => setState(() => page = i),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.how_to_reg), label: 'الحضور'),
-          NavigationDestination(icon: Icon(Icons.groups), label: 'الطلاب'),
-          NavigationDestination(icon: Icon(Icons.sync), label: 'المزامنة'),
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      toolbarHeight: 72,
+      titleSpacing: 20,
+      title: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Image.asset('assets/mosque.png', width: 42, height: 42),
+          ),
+          const SizedBox(width: 11),
+          const Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'فرسان الفجر',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                ),
+                Text(
+                  'مسجد البديوي',
+                  style: TextStyle(fontSize: 12, color: muted),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
-      body: SafeArea(
-        child: reg == null
-            ? Center(
-                child: Text(
-                  setupError.isEmpty ? 'جارٍ فتح السجل…' : setupError,
+    ),
+    bottomNavigationBar: NavigationBar(
+      selectedIndex: page,
+      onDestinationSelected: (index) {
+        FocusScope.of(context).unfocus();
+        setState(() => page = index);
+      },
+      destinations: const [
+        NavigationDestination(
+          icon: Icon(Icons.fact_check_outlined),
+          selectedIcon: Icon(Icons.fact_check),
+          label: 'الحضور',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.groups_outlined),
+          selectedIcon: Icon(Icons.groups),
+          label: 'الطلاب',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.cloud_sync_outlined),
+          selectedIcon: Icon(Icons.cloud_sync),
+          label: 'المزامنة',
+        ),
+      ],
+    ),
+    body: SafeArea(
+      top: false,
+      child: reg == null
+          ? Center(
+              child: setupError.isEmpty
+                  ? const CircularProgressIndicator()
+                  : Text(setupError),
+            )
+          : Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 720),
+                child: ListView(
+                  key: PageStorageKey(page),
+                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 24),
+                  children: [
+                    if (notice.isNotEmpty) ...[
+                      Semantics(
+                        liveRegion: true,
+                        child: Surface(
+                          Row(
+                            children: [
+                              const Icon(Icons.info_outline, color: pine),
+                              const SizedBox(width: 10),
+                              Expanded(child: Text(notice)),
+                              IconButton(
+                                tooltip: 'إغلاق الرسالة',
+                                onPressed: () => say(''),
+                                icon: const Icon(Icons.close, size: 19),
+                              ),
+                            ],
+                          ),
+                          padding: const EdgeInsetsDirectional.fromSTEB(
+                            12,
+                            4,
+                            8,
+                            4,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    ...switch (page) {
+                      0 => attendanceView(context),
+                      1 => studentsView(),
+                      _ => syncView(),
+                    },
+                  ],
                 ),
-              )
-            : ListView(
-                padding: const EdgeInsets.all(18),
-                children: [
-                  if (notice.isNotEmpty)
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Text(notice, semanticsLabel: notice),
-                      ),
-                    ),
-                  if (page == 0) ...[
-                    Text(
-                      'حضور اليوم',
-                      style: Theme.of(context).textTheme.headlineMedium,
-                    ),
-                    Text('عدد الحضور المسجّل: ${checks.length}'),
-                    const SizedBox(height: 16),
-                    FilledButton.icon(
-                      onPressed: scan,
-                      icon: const Icon(Icons.qr_code_scanner),
-                      label: const Text('مسح بطاقة طالب'),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: manualAttendance,
-                      icon: const Icon(Icons.person_search),
-                      label: const Text('تسجيل بالاسم أو المعرّف'),
-                    ),
-                    if (checks.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 24),
-                        child: Text('لا توجد تسجيلات اليوم على هذا الجهاز.'),
-                      ),
-                    for (final c in checks)
-                      ListTile(
-                        title: Text(
-                          (c['name'] ?? 'بطاقة بانتظار مطابقة الطالب')
-                              .toString(),
-                        ),
-                        subtitle: Text(
-                          c['sent'] == 1 ? 'تمت المزامنة' : 'محفوظ على الجهاز',
-                        ),
-                        trailing: Text(
-                          DateTime.parse(c['at'] as String)
-                              .toUtc()
-                              .add(const Duration(hours: 3))
-                              .toIso8601String()
-                              .substring(11, 16),
-                        ),
-                      ),
-                  ],
-                  if (page == 1) ...[
-                    FilledButton.icon(
-                      onPressed: add,
-                      icon: const Icon(Icons.person_add),
-                      label: const Text('تسجيل طالب وإصدار بطاقة'),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      decoration: const InputDecoration(
-                        labelText: 'بحث بالاسم أو المعرّف',
-                        prefixIcon: Icon(Icons.search),
-                      ),
-                      onChanged: (s) => setState(() => search = s),
-                    ),
-                    for (final s in filtered)
-                      ListTile(
-                        onTap: () => card(s),
-                        leading: const Icon(Icons.qr_code),
-                        title: Text(s['name'] as String),
-                        subtitle: Text(studentCode(s['id'] as String)),
-                      ),
-                  ],
-                  if (page == 2) ...[
-                    Text(
-                      'مزامنة السجل',
-                      style: Theme.of(context).textTheme.headlineMedium,
-                    ),
-                    Text('سجلات بانتظار الإرسال: $pending'),
-                    const SizedBox(height: 16),
-                    FilledButton.icon(
-                      onPressed: syncing ? null : sync,
-                      icon: const Icon(Icons.cloud_upload),
-                      label: const Text('مزامنة الآن'),
-                    ),
-                    TextButton(
-                      onPressed: syncing ? null : pair,
-                      child: const Text('إدخال رمز الجهاز'),
-                    ),
-                    const Text(
-                      'أنشئ رمز الجهاز من لوحة إدارة المسجد. عند المزامنة تُرسل التسجيلات المحفوظة وتُحدَّث قائمة الطلاب.',
-                    ),
-                  ],
-                ],
               ),
+            ),
+    ),
+  );
+
+  List<Widget> attendanceView(BuildContext context) {
+    final date = DateTime.now().toUtc().add(const Duration(hours: 3));
+    return [
+      FajrHero(
+        label: MaterialLocalizations.of(context).formatFullDate(date),
+        title: 'حضور الفجر',
+        caption: 'الحضور المسجّل على هذا الجهاز',
+        child: Row(
+          children: [
+            Text(
+              '${checks.length}',
+              style: const TextStyle(
+                color: gold,
+                fontSize: 38,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(width: 10),
+            const Flexible(
+              child: Text(
+                'تسجيل حضور اليوم',
+                style: TextStyle(color: Colors.white),
+              ),
+            ),
+          ],
+        ),
       ),
-    );
+      const SizedBox(height: 18),
+      FilledButton.icon(
+        onPressed: scan,
+        icon: const Icon(Icons.qr_code_scanner),
+        label: const Text('مسح بطاقة طالب'),
+      ),
+      const SizedBox(height: 8),
+      OutlinedButton.icon(
+        onPressed: manualAttendance,
+        icon: const Icon(Icons.person_search_outlined),
+        label: const Text('التسجيل بالاسم أو المعرّف'),
+      ),
+      const SizedBox(height: 16),
+      const SectionTitle('سجلّ اليوم'),
+      if (checks.isEmpty)
+        const EmptyState(
+          Icons.fact_check_outlined,
+          'سجلّ اليوم فارغ',
+          'امسح بطاقة أو اختر طالباً لتسجيل حضوره.',
+        )
+      else
+        Surface(
+          Column(
+            children: [
+              for (final (index, row) in checks.indexed) ...[
+                if (index > 0) const Divider(height: 1, color: line),
+                ListTile(
+                  leading: const CircleAvatar(
+                    backgroundColor: Color(0xffe6efe7),
+                    foregroundColor: pine,
+                    child: Icon(Icons.check, size: 20),
+                  ),
+                  title: Text(
+                    (row['name'] ?? 'بطاقة بانتظار المطابقة').toString(),
+                  ),
+                  subtitle: Text(
+                    row['sent'] == 1 ? 'تمت المزامنة' : 'محفوظ على الجهاز',
+                  ),
+                  trailing: Text(
+                    DateTime.parse(row['at'] as String)
+                        .toUtc()
+                        .add(const Duration(hours: 3))
+                        .toIso8601String()
+                        .substring(11, 16),
+                    textDirection: TextDirection.ltr,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          padding: EdgeInsets.zero,
+        ),
+    ];
   }
+
+  List<Widget> studentsView() {
+    final filtered = people
+        .where((row) => matchesStudent(row, search))
+        .toList();
+    return [
+      FajrHero(
+        label: 'البطاقات',
+        title: 'دليل الطلاب',
+        caption: '${people.length} طالب في سجلّ هذا الجهاز',
+      ),
+      const SizedBox(height: 16),
+      TextFormField(
+        initialValue: search,
+        onChanged: (value) => setState(() => search = value),
+        decoration: const InputDecoration(
+          labelText: 'بحث بالاسم أو المعرّف',
+          prefixIcon: Icon(Icons.search),
+        ),
+      ),
+      const SizedBox(height: 10),
+      FilledButton.icon(
+        onPressed: add,
+        icon: const Icon(Icons.person_add_alt_1_outlined),
+        label: const Text('تسجيل طالب وإصدار بطاقة'),
+      ),
+      const SizedBox(height: 16),
+      SectionTitle(search.trim().isEmpty ? 'الطلاب' : 'نتائج البحث'),
+      if (filtered.isEmpty)
+        EmptyState(
+          Icons.person_search_outlined,
+          'لا توجد أسماء مطابقة',
+          people.isEmpty
+              ? 'زامن الجهاز لتنزيل السجلّ أو أضف طالباً.'
+              : 'جرّب الاسم الكامل أو رقم البطاقة.',
+        )
+      else
+        Surface(
+          Column(
+            children: [
+              for (final (index, student) in filtered.indexed) ...[
+                if (index > 0) const Divider(height: 1, color: line),
+                ListTile(
+                  onTap: () => card(student),
+                  leading: const CircleAvatar(
+                    backgroundColor: Color(0xffe6efe7),
+                    foregroundColor: pine,
+                    child: Icon(Icons.qr_code_2),
+                  ),
+                  title: Text(student['name'] as String),
+                  subtitle: Text(
+                    'معرّف ${studentCode(student['id'] as String)}',
+                  ),
+                  trailing: const BackButtonIcon(),
+                ),
+              ],
+            ],
+          ),
+          padding: EdgeInsets.zero,
+        ),
+    ];
+  }
+
+  List<Widget> syncView() => [
+    FajrHero(
+      label: 'السجل المركزي',
+      title: 'مزامنة السجل',
+      caption: pending == 0
+          ? 'لا توجد سجلات معلّقة على هذا الجهاز.'
+          : '$pending سجل بانتظار الإرسال',
+    ),
+    const SizedBox(height: 18),
+    Surface(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SectionTitle('تبادل السجلات'),
+          const Text(
+            'تُرسل سجلات الحضور والطلاب من الجهاز، وتُنزّل الأسماء الجديدة من السجل المركزي.',
+            style: TextStyle(color: muted),
+          ),
+          const SizedBox(height: 14),
+          if (syncing) const LinearProgressIndicator(),
+          if (syncing) const SizedBox(height: 8),
+          FilledButton.icon(
+            onPressed: syncing ? null : sync,
+            icon: const Icon(Icons.sync),
+            label: Text(syncing ? 'جارٍ المزامنة…' : 'مزامنة الآن'),
+          ),
+        ],
+      ),
+    ),
+    const SizedBox(height: 12),
+    Surface(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SectionTitle('ربط جهاز المشرف'),
+          const Text(
+            'استخدم رمز الجهاز الصادر من لوحة إدارة المسجد.',
+            style: TextStyle(color: muted),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: syncing ? null : pair,
+            icon: const Icon(Icons.key),
+            label: const Text('إدخال رمز الجهاز'),
+          ),
+        ],
+      ),
+    ),
+  ];
 }
 
 class StudentLookup extends StatefulWidget {
@@ -400,44 +574,109 @@ class _CardState extends State<StudentCard> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('بطاقة الطالب')),
-    body: ListView(
-      padding: const EdgeInsets.all(24),
-      children: [
-        RepaintBoundary(
-          key: key,
-          child: Container(
-            color: Colors.white,
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              children: [
-                Image.asset('assets/mosque.png', height: 94),
-                const Text('مسجد البديوي · تحدي رجال الفجر'),
-                const SizedBox(height: 8),
-                Text(
-                  widget.student['name'] as String,
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.headlineSmall,
+    body: SafeArea(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: ListView(
+            padding: const EdgeInsets.all(18),
+            children: [
+              RepaintBoundary(
+                key: key,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(26),
+                  child: ColoredBox(
+                    color: Colors.white,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        DecoratedBox(
+                          decoration: const BoxDecoration(color: forest),
+                          child: CustomPaint(
+                            painter: const IslamicPattern(),
+                            child: Padding(
+                              padding: const EdgeInsets.all(22),
+                              child: Column(
+                                children: [
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(13),
+                                    child: Image.asset(
+                                      'assets/mosque.png',
+                                      width: 61,
+                                      height: 61,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  const Text(
+                                    'فرسان الفجر',
+                                    style: TextStyle(
+                                      color: gold,
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  const Text(
+                                    'مسجد البديوي',
+                                    style: TextStyle(color: Colors.white),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.all(20),
+                          child: Column(
+                            children: [
+                              Text(
+                                widget.student['name'] as String,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontSize: 23,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              AspectRatio(
+                                aspectRatio: 1,
+                                child: Center(
+                                  child: QrImageView(
+                                    data: '$qrPrefix${widget.student['id']}',
+                                    backgroundColor: Colors.white,
+                                    padding: const EdgeInsets.all(24),
+                                  ),
+                                ),
+                              ),
+                              const Text(
+                                'معرّف الطالب',
+                                style: TextStyle(color: muted),
+                              ),
+                              Text(
+                                studentCode(widget.student['id'] as String),
+                                style: const TextStyle(
+                                  color: forest,
+                                  fontSize: 28,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-                QrImageView(
-                  data: '$qrPrefix${widget.student['id']}',
-                  size: 240,
-                  backgroundColor: Colors.white,
-                  padding: const EdgeInsets.all(16),
-                ),
-                Text(
-                  'معرّف الطالب ${studentCode(widget.student['id'] as String)}',
-                ),
-              ],
-            ),
+              ),
+              const SizedBox(height: 18),
+              FilledButton.icon(
+                onPressed: share,
+                icon: const Icon(Icons.share_outlined),
+                label: const Text('مشاركة صورة البطاقة'),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 18),
-        FilledButton.icon(
-          onPressed: share,
-          icon: const Icon(Icons.share),
-          label: const Text('مشاركة صورة البطاقة'),
-        ),
-      ],
+      ),
     ),
   );
 }
@@ -449,28 +688,109 @@ class Scanner extends StatefulWidget {
 }
 
 class _ScannerState extends State<Scanner> {
+  final camera = MobileScannerController(formats: [BarcodeFormat.qrCode]);
   bool done = false;
+
+  @override
+  void dispose() {
+    camera.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('مسح بطاقة الحضور')),
-    body: MobileScanner(
-      errorBuilder: (ctx, error) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Text(
-            'تعذّر تشغيل الكاميرا. تحقّق من إذن الكاميرا في إعدادات الجهاز.\n${error.errorCode.name}',
+    backgroundColor: forest,
+    appBar: AppBar(
+      title: const Text('مسح بطاقة الحضور'),
+      actions: [
+        ValueListenableBuilder<MobileScannerState>(
+          valueListenable: camera,
+          builder: (context, state, _) => IconButton(
+            tooltip: 'إضاءة الكاميرا',
+            onPressed: state.torchState == TorchState.unavailable
+                ? null
+                : () => camera.toggleTorch(),
+            icon: Icon(
+              state.torchState == TorchState.on
+                  ? Icons.flashlight_on
+                  : Icons.flashlight_off,
+            ),
           ),
         ),
-      ),
-      onDetect: (capture) {
-        for (final barcode in capture.barcodes) {
-          final raw = barcode.rawValue;
-          if (raw != null && !done) {
-            done = true;
-            Navigator.pop(context, raw);
-            break;
-          }
-        }
+      ],
+    ),
+    body: LayoutBuilder(
+      builder: (context, constraints) {
+        final side = (constraints.biggest.shortestSide * .67)
+            .clamp(0.0, 300.0)
+            .toDouble();
+        final frame = Rect.fromCenter(
+          center: constraints.biggest.center(Offset.zero),
+          width: side,
+          height: side,
+        );
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            MobileScanner(
+              controller: camera,
+              scanWindow: frame,
+              errorBuilder: (context, error) => const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Text(
+                    'تعذّر تشغيل الكاميرا. تحقّق من إذن الكاميرا في إعدادات الجهاز.',
+                    style: TextStyle(color: Colors.white),
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ),
+              onDetect: (capture) {
+                for (final barcode in capture.barcodes) {
+                  final raw = barcode.rawValue;
+                  if (raw != null && !done) {
+                    done = true;
+                    Navigator.pop(context, raw);
+                    break;
+                  }
+                }
+              },
+            ),
+            ValueListenableBuilder<MobileScannerState>(
+              valueListenable: camera,
+              builder: (context, state, _) => state.isRunning
+                  ? Positioned.fromRect(
+                      rect: frame,
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            border: Border.all(color: gold, width: 2),
+                            borderRadius: BorderRadius.circular(22),
+                          ),
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+            const Align(
+              alignment: Alignment.bottomCenter,
+              child: SafeArea(
+                child: Padding(
+                  padding: EdgeInsets.all(20),
+                  child: Card(
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 12,
+                      ),
+                      child: Text('ضع رمز البطاقة داخل الإطار'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
       },
     ),
   );

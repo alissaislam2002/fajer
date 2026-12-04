@@ -106,7 +106,7 @@ class Register {
 
   Future<String> scan(String raw) async {
     if (!raw.startsWith(qrPrefix))
-      throw const FormatException('هذه ليست بطاقة رجال الفجر.');
+      throw const FormatException('هذه ليست بطاقة فرسان الفجر.');
     final id = raw.substring(qrPrefix.length);
     if (!idPattern.hasMatch(id))
       throw const FormatException('رمز البطاقة غير صالح.');
