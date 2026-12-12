@@ -137,24 +137,26 @@ class _Home extends State<Home> {
   }
 
   Future<void> scan() async {
-    final raw = await Navigator.push<String>(
+    final register = reg!;
+    await Navigator.push<void>(
       context,
-      MaterialPageRoute(builder: (_) => const Scanner()),
+      MaterialPageRoute(
+        builder: (_) => Scanner(
+          onScan: (raw) async {
+            final message = await register.scan(raw);
+            await refresh();
+            return message;
+          },
+        ),
+      ),
     );
-    if (raw == null) return;
-    try {
-      say(await reg!.scan(raw));
-      await refresh();
-    } catch (e) {
-      say(e is FormatException ? e.message : 'تعذّر حفظ الحضور على الجهاز.');
-    }
   }
 
   Future<void> sync() async {
     if (syncing) return;
     setState(() {
       syncing = true;
-      notice = 'جارٍ إرسال السجلات…';
+      notice = 'جارٍ مزامنة سجلات الحضور…';
     });
     try {
       say(await reg!.sync());
@@ -165,8 +167,11 @@ class _Home extends State<Home> {
             : 'تعذّرت المزامنة. السجلات محفوظة على الجهاز؛ حاول عند توفر الإنترنت.',
       );
     } finally {
-      await refresh();
-      if (mounted) setState(() => syncing = false);
+      try {
+        await refresh();
+      } finally {
+        if (mounted) setState(() => syncing = false);
+      }
     }
   }
 
@@ -295,7 +300,7 @@ class _Home extends State<Home> {
       FajrHero(
         label: MaterialLocalizations.of(context).formatFullDate(date),
         title: 'حضور الفجر',
-        caption: 'الحضور المسجّل على هذا الجهاز',
+        caption: 'السجل المركزي بعد آخر مزامنة والحضور المحفوظ على الجهاز',
         child: Row(
           children: [
             Text(
@@ -354,14 +359,16 @@ class _Home extends State<Home> {
                   subtitle: Text(
                     row['sent'] == 1 ? 'تمت المزامنة' : 'محفوظ على الجهاز',
                   ),
-                  trailing: Text(
-                    DateTime.parse(row['at'] as String)
-                        .toUtc()
-                        .add(const Duration(hours: 3))
-                        .toIso8601String()
-                        .substring(11, 16),
-                    textDirection: TextDirection.ltr,
-                  ),
+                  trailing: row['at'] is String
+                      ? Text(
+                          DateTime.parse(row['at'] as String)
+                              .toUtc()
+                              .add(const Duration(hours: 3))
+                              .toIso8601String()
+                              .substring(11, 16),
+                          textDirection: TextDirection.ltr,
+                        )
+                      : null,
                 ),
               ],
             ],
@@ -682,14 +689,57 @@ class _CardState extends State<StudentCard> {
 }
 
 class Scanner extends StatefulWidget {
-  const Scanner({super.key});
+  const Scanner({required this.onScan, super.key});
+
+  final Future<String> Function(String) onScan;
   @override
   State<Scanner> createState() => _ScannerState();
 }
 
 class _ScannerState extends State<Scanner> {
-  final camera = MobileScannerController(formats: [BarcodeFormat.qrCode]);
-  bool done = false;
+  final camera = MobileScannerController(
+    formats: [BarcodeFormat.qrCode],
+    detectionTimeoutMs: 200,
+  );
+  bool saving = false;
+  bool scanError = false;
+  String? lastCode;
+  String feedback = '';
+
+  Future<void> detect(BarcodeCapture capture) async {
+    if (saving || !mounted) return;
+    final codes = capture.barcodes
+        .map((barcode) => barcode.rawValue)
+        .whereType<String>();
+    if (codes.isEmpty) return;
+    final raw = codes.firstWhere(
+      (code) => code.startsWith(qrPrefix),
+      orElse: () => codes.first,
+    );
+    if (lastCode == raw) return;
+    lastCode = raw;
+    setState(() {
+      saving = true;
+      scanError = false;
+      feedback = 'جارٍ حفظ الحضور…';
+    });
+    String message;
+    bool failed = false;
+    try {
+      message = await widget.onScan(raw);
+    } catch (error) {
+      failed = true;
+      message = error is FormatException
+          ? error.message
+          : 'تعذّر حفظ الحضور على الجهاز.';
+    }
+    if (!mounted) return;
+    setState(() {
+      saving = false;
+      scanError = failed;
+      feedback = message;
+    });
+  }
 
   @override
   void dispose() {
@@ -745,16 +795,7 @@ class _ScannerState extends State<Scanner> {
                   ),
                 ),
               ),
-              onDetect: (capture) {
-                for (final barcode in capture.barcodes) {
-                  final raw = barcode.rawValue;
-                  if (raw != null && !done) {
-                    done = true;
-                    Navigator.pop(context, raw);
-                    break;
-                  }
-                }
-              },
+              onDetect: detect,
             ),
             ValueListenableBuilder<MobileScannerState>(
               valueListenable: camera,
@@ -772,18 +813,31 @@ class _ScannerState extends State<Scanner> {
                     )
                   : const SizedBox.shrink(),
             ),
-            const Align(
+            Align(
               alignment: Alignment.bottomCenter,
               child: SafeArea(
                 child: Padding(
-                  padding: EdgeInsets.all(20),
+                  padding: const EdgeInsets.all(20),
                   child: Card(
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: 20,
-                        vertical: 12,
+                    color: feedback.isEmpty || saving
+                        ? null
+                        : scanError
+                        ? Theme.of(context).colorScheme.errorContainer
+                        : const Color(0xffe6f4ea),
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 12,
+                        ),
+                        child: Text(
+                          feedback.isEmpty
+                              ? 'ضع رمز البطاقة داخل الإطار'
+                              : feedback,
+                          textAlign: TextAlign.center,
+                        ),
                       ),
-                      child: Text('ضع رمز البطاقة داخل الإطار'),
                     ),
                   ),
                 ),

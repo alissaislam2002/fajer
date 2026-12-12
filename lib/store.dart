@@ -66,10 +66,79 @@ class Register {
   }
 
   Future<List<DbRow>> students() => db.query('students', orderBy: 'name');
-  Future<List<DbRow>> today() => db.rawQuery(
-    'SELECT c.*,s.name FROM checks c LEFT JOIN students s ON c.student=s.id WHERE c.day=? ORDER BY at DESC',
-    [attendanceDay(DateTime.now())],
-  );
+  Future<List<DbRow>> today() async {
+    final day = attendanceDay(DateTime.now());
+    final local = await db.rawQuery(
+      'SELECT c.*,s.name FROM checks c LEFT JOIN students s ON c.student=s.id WHERE c.day=?',
+      [day],
+    );
+    final snapshot = await centralAttendance(db, day);
+    final central = snapshot ?? [];
+    final ids = central
+        .map((row) => row['student'])
+        .whereType<String>()
+        .toSet();
+    final unlinkedNames = central
+        .where((row) => row['student'] == null)
+        .map((row) => nameKey(row['name'] as String))
+        .toSet();
+    return [
+      ...central,
+      ...local.where((row) {
+        if (snapshot != null && row['sent'] == 1) return false;
+        final name = row['name'] as String?;
+        return !ids.contains(row['student']) &&
+            (name == null || !unlinkedNames.contains(nameKey(name)));
+      }),
+    ]..sort(
+      (a, b) =>
+          ((b['at'] as String?) ?? '').compareTo((a['at'] as String?) ?? ''),
+    );
+  }
+
+  Future<List<DbRow>?> centralAttendance(
+    DatabaseExecutor source,
+    String day,
+  ) async {
+    final result = await source.query(
+      'settings',
+      where: 'key=?',
+      whereArgs: ['centralAttendance'],
+    );
+    if (result.isEmpty) return null;
+    final snapshot = jsonDecode(result.single['value'] as String) as Map;
+    if (snapshot['day'] != day) return null;
+    return (snapshot['people'] as List).map<DbRow>((person) {
+      return {
+        'student': person[0],
+        'name': person[1],
+        'at': person[2],
+        'sent': 1,
+      };
+    }).toList();
+  }
+
+  Future<void> saveCentralAttendance(Transaction tx, Object? snapshot) async {
+    if (snapshot is! Map ||
+        snapshot['day'] is! String ||
+        snapshot['people'] is! List)
+      return;
+    final people = (snapshot['people'] as List).where((person) {
+      return person is List &&
+          person.length == 3 &&
+          (person[0] == null || person[0] is String) &&
+          person[1] is String &&
+          (person[1] as String).trim().isNotEmpty &&
+          (person[2] == null ||
+              (person[2] is String &&
+                  DateTime.tryParse(person[2] as String) != null));
+    }).toList();
+    await tx.insert('settings', {
+      'key': 'centralAttendance',
+      'value': jsonEncode({'day': snapshot['day'], 'people': people}),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
   Future<int> pending() async => Sqflite.firstIntValue(
     await db.rawQuery(
       'SELECT (SELECT count(*) FROM students WHERE sent=0)+(SELECT count(*) FROM checks WHERE sent=0)',
@@ -130,6 +199,17 @@ class Register {
         whereArgs: [id, day],
       );
       if (previous.isNotEmpty) return 'حضور هذه البطاقة مسجّل اليوم.';
+      final name = who.isEmpty ? null : who.first['name'] as String?;
+      final central = await centralAttendance(tx, day) ?? [];
+      if (central.any(
+        (row) =>
+            row['student'] == id ||
+            (row['student'] == null &&
+                name != null &&
+                nameKey(row['name'] as String) == nameKey(name)),
+      )) {
+        return 'حضور هذه البطاقة مسجّل اليوم.';
+      }
       await tx.insert('checks', {
         'id': const Uuid().v4(),
         'student': id,
@@ -175,6 +255,7 @@ class Register {
           'token': key,
           'students': students,
           'checks': checks,
+          'today': true,
         });
       var response = await http.Response.fromStream(
         await client.send(req).timeout(const Duration(seconds: 70)),
@@ -206,7 +287,10 @@ class Register {
       throw const FormatException('أدخل رمز الجهاز من لوحة المشرف أولاً.');
     final initial = await send(key, [], []);
     final roster = initial['roster'] as List;
-    await db.transaction((tx) => saveRoster(tx, roster));
+    await db.transaction((tx) async {
+      await saveRoster(tx, roster);
+      await saveCentralAttendance(tx, initial['attendance']);
+    });
     final byName = <String, Set<String>>{};
     for (final entry in roster) {
       byName
@@ -259,6 +343,7 @@ class Register {
           confirmed++;
         }
         await saveRoster(tx, reply['roster'] as List);
+        await saveCentralAttendance(tx, reply['attendance']);
       });
       i += batchS.length;
       j += batchE.length;
@@ -275,6 +360,12 @@ class Register {
 
   Future<void> saveRoster(Transaction tx, List roster) async {
     for (final entry in roster) {
+      await tx.update(
+        'students',
+        {'name': entry[1]},
+        where: 'id=? AND sent=1 AND name<>?',
+        whereArgs: [entry[0], entry[1]],
+      );
       await tx.insert('students', {
         'id': entry[0],
         'name': entry[1],
